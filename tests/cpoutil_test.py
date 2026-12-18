@@ -2976,6 +2976,74 @@ class TestFirmwareCommands:
         assert f"Downloading {kind}0 firmware ... OK (128 bytes)" in result.output
 
     @pytest.mark.parametrize("endpoint, kind", ENDPOINTS)
+    def test_broken_pipe_output_does_not_abort_upgrade_or_remaining_targets(
+        self, endpoints, image, monkeypatch, endpoint, kind
+    ):
+        steps = []
+
+        def make_upgrade(idx):
+            def upgrade(file_path):
+                yield 64
+                yield 64
+                steps.append(f"run_and_commit_{idx}")
+            return upgrade
+
+        monkeypatch.setattr(endpoints[endpoint + "0"], "upgrade_firmware", make_upgrade(0))
+        monkeypatch.setattr(endpoints[endpoint + "1"], "upgrade_firmware", make_upgrade(1))
+        monkeypatch.setattr(click._termui_impl.ProgressBar, "__enter__",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+        monkeypatch.setattr(cpoutil.click, "echo",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+
+        result = invoke_coverage(["firmware", "upgrade", endpoint, "all", "--raw", image])
+        assert result.exit_code == 0
+        assert steps == ["run_and_commit_0", "run_and_commit_1"]
+
+    @pytest.mark.parametrize("endpoint, kind", ENDPOINTS)
+    def test_progressbar_exit_error_does_not_abort_upgrade(self, endpoints, image, monkeypatch, endpoint, kind):
+        steps = []
+
+        def upgrade(file_path):
+            yield 128
+            steps.append("run_and_commit")
+
+        monkeypatch.setattr(endpoints[endpoint + "0"], "upgrade_firmware", upgrade)
+        monkeypatch.setattr(click._termui_impl.ProgressBar, "__exit__",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+        monkeypatch.setattr(cpoutil.click, "echo",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+
+        result = invoke_coverage(["firmware", "upgrade", endpoint, "0", "--raw", image])
+        assert result.exit_code == 0
+        assert steps == ["run_and_commit"]
+
+    @pytest.mark.parametrize("endpoint, kind", ENDPOINTS)
+    def test_broken_pipe_does_not_stop_firmware_action_or_error_isolation(
+        self, endpoints, monkeypatch, endpoint, kind
+    ):
+        monkeypatch.setattr(endpoints[endpoint + "0"], "run_firmware",
+                            mock.Mock(side_effect=RuntimeError("hardware failure")))
+        monkeypatch.setattr(cpoutil.click, "echo",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+        monkeypatch.setattr(click.ClickException, "show",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+
+        result = invoke_coverage(["firmware", "run", endpoint, "all"])
+        assert result.exit_code != 0
+        endpoints[endpoint + "1"].run_firmware.assert_called_once_with()
+
+    def test_main_handles_broken_pipe_on_error_and_abort(self, monkeypatch):
+        monkeypatch.setattr(cpoutil, "cli", mock.Mock(side_effect=click.ClickException("boom")))
+        monkeypatch.setattr(click.ClickException, "show",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+        assert cpoutil.main() == cpoutil.ERROR_INVALID_RESOURCE
+
+        monkeypatch.setattr(cpoutil, "cli", mock.Mock(side_effect=click.Abort()))
+        monkeypatch.setattr(cpoutil.click, "echo",
+                            mock.Mock(side_effect=BrokenPipeError(32, "Broken pipe")))
+        assert cpoutil.main() == 1
+
+    @pytest.mark.parametrize("endpoint, kind", ENDPOINTS)
     def test_upgrade_reports_the_run_and_commit(self, endpoints, image, monkeypatch, endpoint, kind):
         steps = []
 

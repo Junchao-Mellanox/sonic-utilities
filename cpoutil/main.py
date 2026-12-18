@@ -1734,18 +1734,26 @@ def _require_success(result, action):
         raise CpoCommandError("{} failed".format(action))
 
 
+def _safe_echo(*args, **kwargs):
+    """Write a terminal message, ignoring OSError if the session output is gone."""
+    try:
+        click.echo(*args, **kwargs)
+    except OSError:
+        pass
+
+
 def _run_action(message, operation):
     """Run one control operation with SONiC-style progress output."""
-    click.echo("{} ... ".format(message), nl=False)
+    _safe_echo("{} ... ".format(message), nl=False)
     try:
         result = operation()
     except Exception:
-        click.echo("Failed")
+        _safe_echo("Failed")
         raise
     if result:
-        click.echo("OK")
+        _safe_echo("OK")
         return
-    click.echo("Failed")
+    _safe_echo("Failed")
     raise CpoCommandError(f"{message} failed")
 
 
@@ -2636,18 +2644,30 @@ def _transfer_firmware(endpoint, kind, method, message, file_path):
         # it holds.
         closer = closing(blocks) if hasattr(blocks, "close") else nullcontext()
         with closer:
-            with click.progressbar(length=image_size, label=message) as progress:
+            progress = click.progressbar(length=image_size, label=message)
+            try:
+                progress.__enter__()
+            except OSError:
+                progress = None
+            try:
                 for block_size in blocks:
                     bytes_written += block_size
-                    try:
-                        progress.update(block_size)
-                    except OSError:
-                        # The terminal of a lost session is gone; the transfer goes on.
-                        pass
+                    if progress is not None:
+                        try:
+                            progress.update(block_size)
+                        except OSError:
+                            # The terminal of a lost session is gone; the transfer goes on.
+                            pass
                     if bytes_written >= image_size:
                         break
+            finally:
+                if progress is not None:
+                    try:
+                        progress.__exit__(None, None, None)
+                    except OSError:
+                        pass
             if method == "upgrade_firmware":
-                click.echo(f"{message}: running and committing the new image ...")
+                _safe_echo(f"{message}: running and committing the new image ...")
             for block_size in blocks:
                 bytes_written += block_size
     except NotImplementedError as exc:
@@ -2694,7 +2714,7 @@ def _run_firmware_operation(resource_type, index, method, operation, file_path=N
                 raise
             except CpoCommandError as exc:
                 log.log_error(f"{name} failed on {label}: {exc}")
-                click.echo(f"Error: {exc}", err=True)
+                _safe_echo(f"Error: {exc}", err=True)
                 failed.append(label)
                 continue
             log.log_notice(f"{name} completed on {label}")
@@ -2712,7 +2732,7 @@ def _firmware_transfer(resource_type, index, method, verb, file_path):
     def operation(endpoint, kind, label):
         message = f"{verb} {label} firmware"
         bytes_written = _transfer_firmware(endpoint, kind, method, message, file_path)
-        click.echo(f"{message} ... OK ({bytes_written} bytes)")
+        _safe_echo(f"{message} ... OK ({bytes_written} bytes)")
 
     _run_firmware_operation(resource_type, index, method, operation, file_path)
 
@@ -2868,11 +2888,14 @@ def main():
     try:
         cli(standalone_mode=False)
     except click.ClickException as exc:
-        exc.show()
+        try:
+            exc.show()
+        except OSError:
+            pass
         return ERROR_INVALID_RESOURCE
     except click.Abort:
         # Ctrl-C: report it like click does in standalone mode.
-        click.echo("Aborted!", err=True)
+        _safe_echo("Aborted!", err=True)
         return 1
     return 0
 
