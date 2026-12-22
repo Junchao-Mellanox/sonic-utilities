@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import click
+from natsort import natsorted
 from tabulate import tabulate
 import utilities_common.cli as clicommon
 from sonic_py_common import device_info
@@ -332,6 +333,7 @@ LEAK_CONTROL_POLICY_KEY = 'policy'
 RACK_MANAGER_ALERT_TABLE = 'RACK_MANAGER_ALERT'
 LEAK_PROFILE_TABLE = 'LEAK_PROFILE'
 LIQUID_COOLING_INFO_TABLE = 'LIQUID_COOLING_INFO'
+CABLE_CARTRIDGE_INFO_TABLE = 'CABLE_CARTRIDGE_INFO'
 
 
 def _get_state_db():
@@ -462,3 +464,58 @@ def leak_status():
             click.echo("No leak sensor data found")
     except Exception as e:
         click.echo(f"Error: Failed to retrieve leak sensor status: {e}", err=True)
+
+
+# 'cable-cartridge' subcommand ("show platform cable-cartridge")
+@platform.command('cable-cartridge')
+@click.option('-j', '--json', 'output_json', is_flag=True, help="Output in JSON format")
+def cable_cartridge(output_json):
+    """Show cable cartridge inventory information"""
+    try:
+        state_db = _get_state_db()
+        keys = state_db.keys(state_db.STATE_DB, f"{CABLE_CARTRIDGE_INFO_TABLE}|*") or []
+        header = [
+            'Name', 'Presence', 'Slot ID', 'Tray ID',
+            'Serial', 'Part Number', 'Manufacturing Date',
+        ]
+        rows = []
+        records = []
+        for key in natsorted(keys):
+            parts = key.split('|', 1)
+            if len(parts) != 2:
+                continue
+            name = parts[1]
+            data = state_db.get_all(state_db.STATE_DB, key) or {}
+            is_present = str(data.get('presence', 'false')).lower() == 'true'
+            slot_id = data.get('slot_id', 'N/A') if is_present else 'N/A'
+            tray_id = data.get('tray_id', 'N/A') if is_present else 'N/A'
+            serial_number = data.get('serial_number', 'N/A') if is_present else 'N/A'
+            part_number = data.get('part_number', 'N/A') if is_present else 'N/A'
+            manufacture_date = data.get('manufacture_date', 'N/A') if is_present else 'N/A'
+
+            rows.append((
+                name,
+                'Present' if is_present else 'Not Present',
+                slot_id,
+                tray_id,
+                serial_number,
+                part_number,
+                manufacture_date,
+            ))
+            records.append({
+                'name': name,
+                'presence': 'true' if is_present else 'false',
+                'slot_id': slot_id,
+                'tray_id': tray_id,
+                'serial_number': serial_number,
+                'part_number': part_number,
+                'manufacture_date': manufacture_date,
+            })
+
+        if output_json:
+            click.echo(clicommon.json_dump(records))
+        else:
+            click.echo(tabulate(rows, header, tablefmt='simple'))
+    except Exception as e:
+        click.echo(f"Error: Failed to retrieve cable cartridge information: {e}", err=True)
+        sys.exit(1)
